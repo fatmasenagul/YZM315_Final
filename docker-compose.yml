@@ -1,0 +1,167 @@
+# LMS-2025 Docker Compose Configuration
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: lms-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lms_db
+      POSTGRES_USER: lms_user
+      POSTGRES_PASSWORD: lms_secure_password_2024
+    volumes:
+      - lms_postgres_data_v2:/var/lib/postgresql/data
+      - ./infrastructure/database/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
+    ports:
+      - "5435:5432"
+    networks:
+      - lms-network
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U lms_user -d lms_db" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: lms-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass redis_secure_password_2024
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - lms-network
+    healthcheck:
+      test: [ "CMD", "redis-cli", "--pass", "redis_secure_password_2024", "ping" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # MinIO Object Storage (S3 Compatible)
+  minio:
+    image: minio/minio:latest
+    container_name: lms-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: lms_minio_admin
+      MINIO_ROOT_PASSWORD: minio_secure_password_2024
+    volumes:
+      - minio_data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    networks:
+      - lms-network
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # Node.js API Backend
+  api:
+    build:
+      context: ./apps/api
+      dockerfile: Dockerfile
+    container_name: lms-api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Database
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: lms_db
+      DB_USER: lms_user
+      DB_PASSWORD: lms_secure_password_2024
+      # Redis
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: redis_secure_password_2024
+      # MinIO
+      MINIO_ENDPOINT: minio
+      MINIO_PORT: 9000
+      MINIO_ACCESS_KEY: lms_minio_admin
+      MINIO_SECRET_KEY: minio_secure_password_2024
+      MINIO_BUCKET: lms-uploads
+      # JWT
+      JWT_SECRET: your_super_secret_jwt_key_change_in_production
+      JWT_EXPIRES_IN: 7d
+      # CORS
+      CORS_ORIGIN: http://localhost:3000,http://localhost:3001,http://10.0.2.2:3000,http://127.0.0.1:3000,http://192.168.108.36,http://10.243.124.35,http://10.116.48.110:3000,http://10.0.2.2:80,http://10.116.48.110
+      # OCR Service
+      OCR_SERVICE_URL: http://ocr-service:8000
+      # Logging
+      LOG_LEVEL: info
+    ports:
+      - "3000:3000"
+    volumes:
+      - api_logs:/app/logs
+      - api_uploads:/app/uploads
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    networks:
+      - lms-network
+    healthcheck:
+      test: [ "CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Web Frontend (Next.js) - Dev Mode for Hot Reload
+  web:
+    build:
+      context: ./apps/web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: /api/v1
+    container_name: lms-web
+    restart: unless-stopped
+    command: npm run dev
+    environment:
+      NODE_ENV: development
+      NEXT_PUBLIC_API_URL: /api/v1
+    ports:
+      - "80:3000"
+    volumes:
+      - ./apps/web:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - api
+    networks:
+      - lms-network
+
+  # Python OCR Service
+  ocr-service:
+    build:
+      context: ./apps/ocr-service
+      dockerfile: Dockerfile
+    container_name: lms-ocr
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./apps/ocr-service:/app
+    networks:
+      - lms-network
+
+networks:
+  lms-network:
+    driver: bridge
+
+volumes:
+  lms_postgres_data_v2:
+  redis_data:
+  minio_data:
+  api_logs:
+  api_uploads:
